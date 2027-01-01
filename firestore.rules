@@ -1,0 +1,90 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(idVal) {
+      return idVal is string && idVal.size() >= 1 && idVal.size() <= 128 && idVal.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function isValidUserProfile(userId) {
+      return incoming().keys().hasAll(['email']) &&
+             incoming().keys().hasOnly(['email', 'displayName', 'photoURL', 'lastLoginAt', 'registeredIp', 'hardwareHash']) &&
+             incoming().email is string && incoming().email.size() <= 256;
+    }
+
+    function isValidOwnedDoc(userId) {
+      return incoming().keys().hasAll(['id', 'userId']) &&
+             incoming().id is string && incoming().id.size() >= 1 && incoming().id.size() <= 128 &&
+             incoming().userId == userId &&
+             request.auth.uid == userId;
+    }
+
+    function isValidBookmark(userId) {
+      return isValidOwnedDoc(userId) &&
+             incoming().keys().hasAll(['id', 'title', 'url', 'userId']) &&
+             incoming().keys().hasOnly(['id', 'title', 'url', 'addedAt', 'favicon', 'userId']) &&
+             incoming().title is string && incoming().title.size() <= 500 &&
+             incoming().url is string && incoming().url.size() <= 2000 &&
+             (!incoming().keys().hasAny(['addedAt']) || (incoming().addedAt is string && incoming().addedAt.size() <= 100)) &&
+             (!incoming().keys().hasAny(['favicon']) || (incoming().favicon is string && incoming().favicon.size() <= 2000));
+    }
+
+    function isValidHistoryItem(userId) {
+      return isValidOwnedDoc(userId) &&
+             incoming().keys().hasAll(['id', 'title', 'url', 'userId']) &&
+             incoming().keys().hasOnly(['id', 'title', 'url', 'visitedAt', 'userId']) &&
+             incoming().title is string && incoming().title.size() <= 500 &&
+             incoming().url is string && incoming().url.size() <= 2000 &&
+             (!incoming().keys().hasAny(['visitedAt']) || (incoming().visitedAt is string && incoming().visitedAt.size() <= 100));
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow create, update: if isOwner(userId) && isValidId(userId) && isValidUserProfile(userId);
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /bookmarks/{bookmarkId} {
+        allow get: if isOwner(userId) && isValidId(bookmarkId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create, update: if isOwner(userId) && isValidId(bookmarkId) && isValidBookmark(userId);
+        allow delete: if isOwner(userId) && isValidId(bookmarkId);
+      }
+
+      match /history/{historyId} {
+        allow get: if isOwner(userId) && isValidId(historyId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create, update: if isOwner(userId) && isValidId(historyId) && isValidHistoryItem(userId);
+        allow delete: if isOwner(userId) && isValidId(historyId);
+      }
+
+      match /vault/{vaultId} {
+        allow get: if isOwner(userId) && isValidId(vaultId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create, update: if isOwner(userId) && isValidId(vaultId) && isValidOwnedDoc(userId);
+        allow delete: if isOwner(userId) && isValidId(vaultId);
+      }
+
+      match /messages/{messageId} {
+        allow get: if isOwner(userId) && isValidId(messageId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create, update: if isOwner(userId) && isValidId(messageId) && isValidOwnedDoc(userId);
+        allow delete: if isOwner(userId) && isValidId(messageId);
+      }
+    }
+  }
+}

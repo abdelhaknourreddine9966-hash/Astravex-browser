@@ -1,0 +1,39 @@
+{
+  "manifest_version": 3,
+  "name": "Astravex Browser — New Tab & Downloads Manager",
+  "short_name": "Astravex",
+  "version": "2.1.0",
+  "description": "Fast PC-first hybrid desktop browser, live MV3 chrome.downloads tracker, extension reader, and universal web engine right in Chrome.",
+  "chrome_url_overrides": {
+    "newtab": "index.html"
+  },
+  "permissions": [
+    "downloads",
+    "storage",
+    "management",
+    "tabs",
+    "notifications",
+    "desktopCapture"
+  ],
+  "host_permissions": [
+    "https://*/*",
+    "http://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "icons": {
+    "128": "assets/aistudio/20261204_150710_ba76f0ce.jpg",
+    "192": "pwa-192x192.png",
+    "512": "pwa-512x512.png"
+  },
+  "action": {
+    "default_popup": "downloads-popup.html",
+    "default_title": "Astravex Downloads & Extensions",
+    "default_icon": {
+      "128": "assets/aistudio/20261204_150710_ba76f0ce.jpg",
+      "192": "pwa-192x192.png",
+      "512": "pwa-512x512.png"
+    }
+  }
+}

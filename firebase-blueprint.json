@@ -1,0 +1,94 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Vortex authenticated user profile with IP binding metadata",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 256 },
+        "displayName": { "type": "string", "maxLength": 200 },
+        "photoURL": { "type": "string", "maxLength": 1000 },
+        "lastLoginAt": { "type": "string", "maxLength": 100 },
+        "registeredIp": { "type": "string", "maxLength": 100 },
+        "hardwareHash": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["email"]
+    },
+    "VaultAutosave": {
+      "title": "VaultAutosave",
+      "description": "Autosaved Vortex browser state per user",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "hardwareHash": { "type": "string", "maxLength": 128 },
+        "themePreset": { "type": "string", "maxLength": 40 },
+        "splitMode": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 100 }
+      },
+      "required": ["id", "userId", "updatedAt"]
+    },
+    "Bookmark": {
+      "title": "Bookmark",
+      "description": "User saved bookmarks",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 500 },
+        "url": { "type": "string", "maxLength": 2000 },
+        "addedAt": { "type": "string", "maxLength": 100 },
+        "favicon": { "type": "string", "maxLength": 2000 },
+        "userId": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "title", "url", "userId"]
+    },
+    "HistoryItem": {
+      "title": "HistoryItem",
+      "description": "User browsing history",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 500 },
+        "url": { "type": "string", "maxLength": 2000 },
+        "visitedAt": { "type": "string", "maxLength": 100 },
+        "userId": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "title", "url", "userId"]
+    },
+    "CopilotMessage": {
+      "title": "CopilotMessage",
+      "description": "Legacy chat messages per user",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "role": { "type": "string", "enum": ["user", "assistant"] },
+        "content": { "type": "string", "maxLength": 10000 },
+        "timestamp": { "type": "string", "maxLength": 100 },
+        "userId": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "role", "content", "userId"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profile document"
+    },
+    "/users/{userId}/vault/{vaultId}": {
+      "schema": { "$ref": "#/entities/VaultAutosave" },
+      "description": "Autosaved browser preferences and hardware binding per user"
+    },
+    "/users/{userId}/bookmarks/{bookmarkId}": {
+      "schema": { "$ref": "#/entities/Bookmark" },
+      "description": "Bookmarks collection per user"
+    },
+    "/users/{userId}/history/{historyId}": {
+      "schema": { "$ref": "#/entities/HistoryItem" },
+      "description": "History collection per user"
+    },
+    "/users/{userId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/CopilotMessage" },
+      "description": "Messages collection per user"
+    }
+  }
+}

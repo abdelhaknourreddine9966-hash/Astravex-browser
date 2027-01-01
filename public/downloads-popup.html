@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Vortex Downloads &amp; Extensions</title>
+    <style>
+      body {
+        width: 390px;
+        margin: 0;
+        padding: 14px;
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        background: #0b101b;
+        color: #f1f5f9;
+      }
+      .header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 12px;
+        padding-bottom: 10px;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+      }
+      .title { font-size: 14px; font-weight: 700; }
+      .btn {
+        background: #4f46e5;
+        color: #fff;
+        border: 0;
+        border-radius: 8px;
+        padding: 6px 10px;
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .tabs { display: flex; gap: 6px; margin-bottom: 10px; }
+      .tab {
+        flex: 1;
+        background: rgba(255, 255, 255, 0.06);
+        color: #cbd5e1;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 8px;
+        padding: 6px;
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .tab.active { background: #0284c7; color: #fff; border-color: #38bdf8; }
+      .list { display: flex; flex-direction: column; gap: 8px; max-height: 360px; overflow-y: auto; }
+      .card {
+        background: #111827;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        border-radius: 10px;
+        padding: 10px;
+      }
+      .name { font-size: 12px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .meta { font-size: 11px; color: #94a3b8; margin-top: 4px; display: flex; justify-content: space-between; }
+      .bar { height: 6px; border-radius: 99px; background: rgba(255,255,255,0.1); overflow: hidden; margin-top: 8px; }
+      .fill { height: 100%; background: #38bdf8; transition: width 0.2s ease; }
+      .fill.complete { background: #10b981; }
+      .fill.interrupted { background: #f43f5e; }
+      .fill.indeterminate {
+        width: 40%;
+        animation: slide 1.1s infinite ease-in-out;
+      }
+      @keyframes slide {
+        0% { transform: translateX(-100%); }
+        100% { transform: translateX(260%); }
+      }
+      .actions { display: flex; gap: 6px; margin-top: 8px; }
+      .mini-btn {
+        background: rgba(255,255,255,0.08);
+        color: #e2e8f0;
+        border: 0;
+        border-radius: 6px;
+        padding: 4px 8px;
+        font-size: 10px;
+        cursor: pointer;
+      }
+      .empty { text-align: center; font-size: 12px; color: #64748b; padding: 28px 10px; }
+    </style>
+  </head>
+  <body>
+    <div class="header">
+      <div class="title">Vortex Downloads &amp; Extensions</div>
+      <button class="btn" id="openNewTabBtn">Open Vortex Tab</button>
+    </div>
+    <div class="tabs">
+      <button class="tab active" id="tabDownloads">Downloads</button>
+      <button class="tab" id="tabExtensions">Extensions</button>
+    </div>
+    <div class="list" id="listContainer"></div>
+    <script src="downloads-popup.js"></script>
+  </body>
+</html>

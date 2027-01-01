@@ -1,0 +1,6 @@
+{
+  "name": "Copilot Browser AI",
+  "description": "متصفح ذكي متكامل مع نظام بحث مدمج وتقنيات ذكاء اصطناعي متطورة للتلخيص والبحث الشامل",
+  "requestFramePermissions": ["microphone", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

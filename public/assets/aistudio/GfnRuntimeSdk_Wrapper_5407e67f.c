@@ -1,0 +1,1191 @@
+﻿// This code contains NVIDIA Confidential Information and is disclosed to you
+// under a form of NVIDIA software license agreement provided separately to you.
+//
+// Notice
+// NVIDIA Corporation and its licensors retain all intellectual property and
+// proprietary rights in and to this software and related documentation and
+// any modifications thereto. Any use, reproduction, disclosure, or
+// distribution of this software and related documentation without an express
+// license agreement from NVIDIA Corporation is strictly prohibited.
+//
+// ALL NVIDIA DESIGN SPECIFICATIONS, CODE ARE PROVIDED "AS IS.". NVIDIA MAKES
+// NO WARRANTIES, EXPRESSED, IMPLIED, STATUTORY, OR OTHERWISE WITH RESPECT TO
+// THE MATERIALS, AND EXPRESSLY DISCLAIMS ALL IMPLIED WARRANTIES OF NONINFRINGEMENT,
+// MERCHANTABILITY, AND FITNESS FOR A PARTICULAR PURPOSE.
+//
+// Information and code furnished is believed to be accurate and reliable.
+// However, NVIDIA Corporation assumes no responsibility for the consequences of use of such
+// information or for any infringement of patents or other rights of third parties that may
+// result from its use. No license is granted by implication or otherwise under any patent
+// or patent rights of NVIDIA Corporation. Details are subject to change without notice.
+// This code supersedes and replaces all information previously supplied.
+// NVIDIA Corporation products are not authorized for use as critical
+// components in life support devices or systems without express written approval of
+// NVIDIA Corporation.
+//
+// Copyright (c) 2020-2021 NVIDIA Corporation. All rights reserved.
+
+
+#include "GfnRuntimeSdk_Wrapper.h"
+#ifdef _WIN32
+#include "GfnSdk_SecureLoadLibrary.h"
+#endif
+
+#include <stdarg.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+#include <wchar.h>
+
+#ifdef _WIN32
+#   include <ShlObj.h>
+#   include <shlwapi.h>
+#   include <share.h>
+#   include <errno.h>
+#   ifdef _WIN64
+#       define GFN_DLL L"GFN_V2.dll"
+#   else
+#       define GFN_DLL L"GFN32_V2.dll"
+#   endif
+#   define GFN_DLL_SUBPATH L"\\NVIDIA Corporation\\GeForceNOW\\SDK\\" GFN_DLL
+#   define PLATFORM_MAX_PATH MAX_PATH
+    CHAR_TYPE g_cloudLibraryPath[PLATFORM_MAX_PATH];
+#elif __linux__
+#   include <time.h>        // time functions for log prints
+#   include <errno.h>       // errno
+#   include <limits.h>      // PATH_MAX
+#   include <sys/types.h>   // stat
+#   include <sys/stat.h>    // stat
+#   include <dlfcn.h>       // dlopen
+#   include <libgen.h>      // dirname
+#   include <unistd.h>      // readlink, getpid
+#   define GFN_SHARED_OBJECT "GfnSdk.so"
+#   define GFN_SHARED_OBJECT_PATH "/opt/nvidia/GfnSdk/" GFN_SHARED_OBJECT
+#   define GFN_LOG_DIRECTORY "/var/log/nvidia/GfnRuntimeSdk"
+#   define PLATFORM_MAX_PATH PATH_MAX
+    CHAR_TYPE g_cloudLibraryPath[] = GFN_SHARED_OBJECT_PATH;
+#else
+#   error "Unsupported platform"
+#endif
+
+#   define GFN_SDK_INIT_LOGGING() gfnInitLogging();
+#   define GFN_SDK_DEINIT_LOGGING() gfnDeinitLogging();
+#   define GFN_SDK_LOG(fmt, ...) gfnLog(__FUNCTION__, __LINE__, fmt, ##__VA_ARGS__)
+#   define kGfnLogBufLen 1024
+    typedef struct gfnLogData
+    {
+        char buffer[kGfnLogBufLen];
+#if _WIN32
+        SYSTEMTIME timeBuffer;
+#elif __linux__
+        struct tm timeBuffer;
+#endif
+    } gfnLogData;
+    static gfnLogData s_logData;
+    static FILE* s_logfile = NULL;
+    static void gfnLog(char const* func, int line, char const* format, ...);
+    static void gfnInitLogging(void);
+    static void gfnDeinitLogging(void);
+bool g_LoggingInitialized = false;
+
+// Function declarations
+
+// Generic callback function pointer used to wrap the typed callbacks
+typedef void (GFN_CALLBACK* _cb)(int, void* pOptionalData, void* pContext);
+
+// Library export function definitions
+typedef GfnRuntimeError(*gfnInitializeRuntimeSdkFn)(GfnDisplayLanguage language);
+typedef void(*gfnShutdownRuntimeSdkFn)(void);
+typedef bool (*gfnIsInitializedFn)(void);
+typedef GfnRuntimeError(*gfnCloudInitializeRuntimeSdkFn)(float libVersion);   // Old Initialization method. Deprecate when all libraries have updated to 1.7.1 or greater.
+typedef GfnRuntimeError(*gfnCloudInitializeRuntimeSdkV3Fn)(char* strLibVersion);
+typedef void(*gfnCloudShutdownRuntimeSdkFn)(void);
+typedef bool(*gfnIsRunningInCloudFn)(void);
+typedef GfnRuntimeError(*gfnCloudCheckFn)(const GfnCloudCheckChallenge* challenge, GfnCloudCheckResponse* response, bool* isCloudEnvironment);
+typedef GfnRuntimeError(*gfnGetCloudTypeFn)(GfnCloudType requested_cloud_type, const GfnCloudCheckChallenge* challenge, GfnCloudCheckResponse* response, GfnCloudType* detected_cloud_type);
+typedef GfnRuntimeError(*gfnGetClientIpFn)(const char** cientIp);
+typedef GfnRuntimeError(*gfnGetClientLanguageCodeFn)(const char** clientLanguageCode);
+typedef GfnRuntimeError(*gfnGetClientCountryCodeFn)(char* clientCountryCode, unsigned int length);
+
+typedef GfnRuntimeError(*gfnGetClientInfoFn)(GfnClientInfo* clientInfo);
+typedef GfnRuntimeError(*gfnRegisterClientInfoCallbackFn)(ClientInfoCallbackSig clientInfoCallback, void* pUserContext);
+typedef GfnRuntimeError(*gfnRegisterNetworkStatusCallbackFn)(NetworkStatusCallbackSig networkStatusCallback, unsigned int updateRateMs, void* pUserContext);
+typedef GfnRuntimeError(*gfnRegisterMessageCallbackFn)(MessageCallbackSig messageCallback, void* pUserContext);
+
+typedef GfnRuntimeError(*gfnGetSessionInfoFn)(GfnSessionInfo* sessionInfo);
+
+typedef GfnRuntimeError(*gfnGetPartnerSecureDataFn)(const char** partnerSecureData);
+
+typedef bool (*gfnIsTitleAvailableFn)(const char* platformAppId);
+typedef GfnRuntimeError(*gfnGetTitlesAvailableFn)(const char** platformAppIds);
+typedef GfnRuntimeError(*gfnFreeFn)(const char** data);
+
+typedef GfnRuntimeError(*gfnRegisterCallbackFn)(_cb callback, void* userContext);
+typedef GfnRuntimeError(*gfnRegisteCallbackFnWithUIntParam)(_cb callback, unsigned int param, void* userContext);
+typedef GfnRuntimeError(*gfnAppReadyFn)(bool success, const char* status);
+typedef GfnRuntimeError (*gfnSetEditBoxRegionFn)(unsigned int id, GfnRect* region, unsigned int flags);
+typedef GfnRuntimeError (*gfnClearEditBoxRegionFn)(unsigned int id);
+typedef GfnRuntimeError(*gfnSendMessageFn)(const char* pchMessage, unsigned int length);
+typedef GfnRuntimeError(*gfnOpenURLOnClientFn)(const char* pchUrl);
+typedef GfnRuntimeError(*gfnTerminateSessionFn)(const char* pchPartnerTerminationReason);
+
+// forward declarations, they're used as externs in other files
+GfnRuntimeError gfnInitializeCloudSdk(void);
+GfnRuntimeError gfnShutDownCloudSdk(void);
+
+typedef struct GfnSdkCloudLibrary_t
+{
+    void* handle;
+    gfnCloudInitializeRuntimeSdkFn InitializeRuntimeSdk;            // Old Initialization method. Deprecate when all libraries have updated to 1.7.1 or greater.
+    gfnCloudInitializeRuntimeSdkV3Fn InitializeRuntimeSdkV3;
+    gfnCloudShutdownRuntimeSdkFn ShutdownRuntimeSdk;
+    gfnIsInitializedFn IsInitialized;
+    gfnIsRunningInCloudFn IsRunningInCloud;
+    gfnCloudCheckFn CloudCheck;
+    gfnGetCloudTypeFn GetCloudType;
+    gfnRegisterCallbackFn RegisterExitCallback;
+    gfnRegisterCallbackFn RegisterSaveCallback;
+    gfnRegisterCallbackFn RegisterSessionInitCallback;
+    gfnRegisterCallbackFn RegisterPauseCallback;
+    gfnIsTitleAvailableFn IsTitleAvailable;
+    gfnGetTitlesAvailableFn GetTitlesAvailable;
+    gfnGetClientIpFn GetClientIp;
+    gfnGetClientLanguageCodeFn GetClientLanguageCode;
+    gfnGetClientCountryCodeFn GetClientCountryCode;
+    gfnGetPartnerSecureDataFn GetPartnerSecureData;
+    gfnFreeFn Free;
+    gfnAppReadyFn AppReady;
+    gfnSetEditBoxRegionFn SetEditBoxRegion;
+    gfnClearEditBoxRegionFn ClearEditBoxRegion;
+    gfnSendMessageFn SendMessage;
+
+    gfnGetClientInfoFn GetClientInfo;
+    gfnRegisterCallbackFn RegisterClientInfoCallback;
+    gfnRegisteCallbackFnWithUIntParam RegisterNetworkStatusCallback;
+    gfnRegisterCallbackFn RegisterMessageCallback;
+    gfnOpenURLOnClientFn OpenURLOnClient;
+
+    gfnGetSessionInfoFn GetSessionInfo;
+
+
+    gfnTerminateSessionFn TerminateSession;
+
+} GfnSdkCloudLibrary;
+GfnSdkCloudLibrary* g_pCloudLibrary = NULL;
+GfnRuntimeError g_cloudLibraryStatus = gfnAPINotInit;
+
+inline bool GfnUtf8ToWide(const char* in, wchar_t* out, int outSize)
+{
+#ifdef _WIN32
+    int result = MultiByteToWideChar(CP_UTF8, 0, in, -1, NULL, 0);
+    if (result <= 0 || outSize < result)
+    {
+        return false;
+    }
+
+    result = MultiByteToWideChar(CP_UTF8, 0, in, -1, out, outSize);
+    if (result <= 0)
+    {
+        return false;
+    }
+    return true;
+#elif __linux__
+    (void)in;
+    (void)out;
+    (void)outSize;
+    return false;
+#endif
+}
+
+inline bool GfnWideToUtf8(const wchar_t* in, char* out, int outSize)
+{
+#ifdef _WIN32
+    int length = WideCharToMultiByte(CP_UTF8, 0, in, -1, NULL, 0, NULL, NULL);
+    if (length <= 0 || outSize < length)
+    {
+        return false;
+    }
+    length = WideCharToMultiByte(CP_UTF8, 0, in, -1, out, outSize, NULL, NULL);
+    if (length <= 0)
+    {
+        return false;
+    }
+    return true;
+#elif __linux__
+    (void)in;
+    (void)out;
+    (void)outSize;
+    return false;
+#endif
+}
+
+static void gfnFreeLibrary(void* library)
+{
+#ifdef _WIN32
+    FreeLibrary(library);
+#elif __linux__
+    dlclose(library);
+#endif
+}
+
+static void gfnFreeCloudLibrary(GfnSdkCloudLibrary* pCloudLibrary)
+{
+    if (pCloudLibrary != NULL)
+    {
+        if (pCloudLibrary->handle)
+        {
+            gfnFreeLibrary(pCloudLibrary->handle);
+        }
+        free(pCloudLibrary);
+    }
+}
+
+static GfnRuntimeError gfnTranslateCloudStatus(int status)
+{
+    return (GfnRuntimeError)status;
+}
+
+GfnRuntimeError gfnShutDownCloudSdk(void)
+{
+    if (g_pCloudLibrary != NULL)
+    {
+        if (g_pCloudLibrary->ShutdownRuntimeSdk != NULL)
+        {
+            g_pCloudLibrary->ShutdownRuntimeSdk();
+        }
+
+        gfnFreeCloudLibrary(g_pCloudLibrary);
+        g_pCloudLibrary = NULL;
+        g_cloudLibraryStatus = gfnAPINotInit;
+    }
+
+    return gfnSuccess;
+}
+
+static bool gfnPathExists(const CHAR_TYPE* path)
+{
+#ifdef _WIN32
+    return (PathFileExistsW(path) != FALSE);
+#elif __linux__
+    struct stat buffer;
+    return (stat(path, &buffer) == 0);
+#endif
+}
+
+static void* gfnLoadLibrary(const CHAR_TYPE* path)
+{
+    // For security reasons, it is preferred to check the digital signature before loading the DLL.
+    // Such code is not provided here to reduce code complexity and library size, and in favor of
+    // any internal libraries built for this purpose.
+#ifdef _WIN32
+#   ifdef _DEBUG
+        return LoadLibraryW(path);
+#   else
+        return gfnSecureLoadCloudLibraryW(path, 0);
+#   endif
+#elif __linux__
+    return dlopen(path, RTLD_LAZY);
+#endif
+}
+
+static void* gfnGetSymbol(void* library, char* name)
+{
+#ifdef _WIN32
+    return (void*)GetProcAddress((HMODULE)library, name);
+#elif __linux__
+    return dlsym(library, name);
+#endif
+}
+
+static GfnRuntimeError gfnLoadCloudLibrary(GfnSdkCloudLibrary** ppCloudLibrary)
+{
+    void* library = NULL;
+    GfnSdkCloudLibrary* pCloudLibrary = NULL;
+
+    // If we've already attempted to load this, return the previous results and library
+    if (g_cloudLibraryStatus != gfnAPINotInit)
+    {
+        *ppCloudLibrary = g_pCloudLibrary;
+        return g_cloudLibraryStatus;
+    }
+
+    *ppCloudLibrary = NULL;
+
+#ifdef _WIN32
+    if (SHGetSpecialFolderPathW(NULL, g_cloudLibraryPath, CSIDL_PROGRAM_FILES, false) == TRUE)
+    {
+        if (wcscat_s(g_cloudLibraryPath, PLATFORM_MAX_PATH, GFN_DLL_SUBPATH) != 0)
+        {
+            GFN_SDK_LOG("FAIL: Unable to concatenate path to Runtime SDK binaries");
+            return gfnInitFailure;
+        }
+    }
+    else
+    {
+        GFN_SDK_LOG("FAIL: Unable to get path to Runtime SDK binaries");
+        return gfnInitFailure;
+    }
+#endif // _WIN32
+
+    if (!gfnPathExists(g_cloudLibraryPath))
+    {
+        return gfnInitSuccessClientOnly;
+    }
+
+    library = gfnLoadLibrary(g_cloudLibraryPath);
+    if (!library)
+    {
+#ifdef _WIN32
+        DWORD lastError = GetLastError();
+        if (lastError == CRYPT_E_NO_MATCH)
+        {
+            GFN_SDK_LOG("ERROR: GFN library failed to load due to invalid signature");
+            return gfnBinarySignatureInvalid;
+        }
+        else
+        {
+            GFN_SDK_LOG("ERROR: GFN library is present but unable to be loaded! LastError=0x%08X", lastError);
+            return gfnInitFailure;
+        }
+#elif __linux__
+        GFN_SDK_LOG("GFN library is present but unable to be loaded! dlerror=%s", dlerror());
+        return gfnInitFailure;
+#endif
+    }
+
+    pCloudLibrary = (GfnSdkCloudLibrary*)malloc(sizeof(GfnSdkCloudLibrary));
+    if (pCloudLibrary == NULL)
+    {
+        GFN_SDK_LOG("ERROR: Unable to allocate memory to hold GFN function pointers");
+        gfnFreeLibrary(library);
+        return gfnUnableToAllocateMemory;
+    }
+
+    pCloudLibrary->handle = library;
+    // Old Initialization method. Deprecate when all libraries have updated to 1.7.1 or greater.
+    pCloudLibrary->InitializeRuntimeSdk = (gfnCloudInitializeRuntimeSdkFn)gfnGetSymbol(pCloudLibrary->handle, "gfnInitializeRuntimeSdk2");
+    pCloudLibrary->InitializeRuntimeSdkV3 = (gfnCloudInitializeRuntimeSdkV3Fn)gfnGetSymbol(pCloudLibrary->handle, "gfnInitializeRuntimeSdk3");
+    pCloudLibrary->ShutdownRuntimeSdk = (gfnCloudShutdownRuntimeSdkFn)gfnGetSymbol(pCloudLibrary->handle, "gfnShutdownRuntimeSdk2");
+    pCloudLibrary->IsInitialized = (gfnIsInitializedFn)gfnGetSymbol(pCloudLibrary->handle, "gfnIsInitialized");
+    pCloudLibrary->IsRunningInCloud = (gfnIsRunningInCloudFn)gfnGetSymbol(pCloudLibrary->handle, "gfnIsRunningInCloud");
+    pCloudLibrary->CloudCheck = (gfnCloudCheckFn)gfnGetSymbol(pCloudLibrary->handle, "gfnCloudCheck");
+    pCloudLibrary->GetCloudType = (gfnGetCloudTypeFn)gfnGetSymbol(pCloudLibrary->handle, "gfnGetCloudType");
+    pCloudLibrary->IsTitleAvailable = (gfnIsTitleAvailableFn)gfnGetSymbol(pCloudLibrary->handle, "gfnIsTitleAvailable");
+    pCloudLibrary->GetTitlesAvailable = (gfnGetTitlesAvailableFn)gfnGetSymbol(pCloudLibrary->handle, "gfnGetTitlesAvailable");
+    pCloudLibrary->GetClientIp = (gfnGetClientIpFn)gfnGetSymbol(pCloudLibrary->handle, "gfnGetClientIp");
+    pCloudLibrary->GetClientLanguageCode = (gfnGetClientLanguageCodeFn)gfnGetSymbol(pCloudLibrary->handle, "gfnGetClientLanguageCode");
+    pCloudLibrary->GetClientCountryCode = (gfnGetClientCountryCodeFn)gfnGetSymbol(pCloudLibrary->handle, "gfnGetClientCountryCode");
+    pCloudLibrary->GetPartnerSecureData = (gfnGetPartnerSecureDataFn)gfnGetSymbol(pCloudLibrary->handle, "gfnGetPartnerSecureData");
+    pCloudLibrary->Free = (gfnFreeFn)gfnGetSymbol(pCloudLibrary->handle, "gfnFree");
+    pCloudLibrary->AppReady = (gfnAppReadyFn)gfnGetSymbol(pCloudLibrary->handle, "gfnAppReady");
+    pCloudLibrary->SetEditBoxRegion = (gfnSetEditBoxRegionFn)gfnGetSymbol(pCloudLibrary->handle, "gfnSetEditBoxRegion");
+    pCloudLibrary->ClearEditBoxRegion = (gfnClearEditBoxRegionFn)gfnGetSymbol(pCloudLibrary->handle, "gfnClearEditBoxRegion");
+    pCloudLibrary->SendMessage = (gfnSendMessageFn)gfnGetSymbol(pCloudLibrary->handle, "gfnSendCustomMessageToClient");
+    pCloudLibrary->RegisterExitCallback = (gfnRegisterCallbackFn)gfnGetSymbol(pCloudLibrary->handle, "gfnRegisterExitCallback");
+    pCloudLibrary->RegisterPauseCallback = (gfnRegisterCallbackFn)gfnGetSymbol(pCloudLibrary->handle, "gfnRegisterPauseCallback");
+    pCloudLibrary->RegisterSaveCallback = (gfnRegisterCallbackFn)gfnGetSymbol(pCloudLibrary->handle, "gfnRegisterSaveCallback");
+    pCloudLibrary->RegisterSessionInitCallback = (gfnRegisterCallbackFn)gfnGetSymbol(pCloudLibrary->handle, "gfnRegisterSessionInitCallback");
+
+    pCloudLibrary->GetClientInfo = (gfnGetClientInfoFn)gfnGetSymbol(pCloudLibrary->handle, "gfnGetClientInfo");
+    pCloudLibrary->RegisterClientInfoCallback = (gfnRegisterCallbackFn)gfnGetSymbol(pCloudLibrary->handle, "gfnRegisterClientInfoCallback");
+    pCloudLibrary->RegisterNetworkStatusCallback = (gfnRegisteCallbackFnWithUIntParam)gfnGetSymbol(pCloudLibrary->handle, "gfnRegisterNetworkStatusCallback");
+    pCloudLibrary->RegisterMessageCallback = (gfnRegisterCallbackFn)gfnGetSymbol(pCloudLibrary->handle, "gfnRegisterCustomMessageCallback");
+    pCloudLibrary->OpenURLOnClient = (gfnOpenURLOnClientFn)gfnGetSymbol(pCloudLibrary->handle, "gfnOpenURLOnClient");
+    pCloudLibrary->GetSessionInfo = (gfnGetSessionInfoFn)gfnGetSymbol(pCloudLibrary->handle, "gfnGetSessionInfo");
+    pCloudLibrary->TerminateSession = (gfnTerminateSessionFn)gfnGetSymbol(pCloudLibrary->handle, "gfnTerminateSession");
+
+    GFN_SDK_LOG("Successfully loaded cloud libary");
+
+    if (pCloudLibrary->InitializeRuntimeSdk == NULL && pCloudLibrary->InitializeRuntimeSdkV3 == NULL)
+    {
+        GFN_SDK_LOG("Unable to find initialize function pointer");
+        gfnFreeCloudLibrary(pCloudLibrary);
+        return gfnAPINotFound;
+    }
+
+    *ppCloudLibrary = pCloudLibrary;
+
+    return gfnSuccess;
+}
+
+GfnRuntimeError gfnInitializeCloudSdk(void)
+{
+    // Already initialized, no need to re-initialize
+    if (g_pCloudLibrary != NULL)
+    {
+        GFN_SDK_LOG("Cloud library already initialized");
+        return g_cloudLibraryStatus;
+    }
+
+    g_cloudLibraryStatus = gfnLoadCloudLibrary(&g_pCloudLibrary);
+    if (g_cloudLibraryStatus != gfnSuccess)
+    {
+        return g_cloudLibraryStatus;
+    }
+
+    if (g_pCloudLibrary->InitializeRuntimeSdkV3)
+    {
+        g_cloudLibraryStatus = g_pCloudLibrary->InitializeRuntimeSdkV3(NVGFNSDK_VERSION_STR);
+    }
+    // Old Initialization method. Deprecate when all libraries have updated to 1.7.1 or greater.
+    else if (g_pCloudLibrary->InitializeRuntimeSdk)
+    {
+        g_cloudLibraryStatus = g_pCloudLibrary->InitializeRuntimeSdk((float)(NVGFNSDK_VERSION_SHORT));
+    }
+    if (GFNSDK_FAILED(g_cloudLibraryStatus))
+    {
+        GFN_SDK_LOG("Call to cloud InitializeRuntimeSdk failed: %d", g_cloudLibraryStatus);
+        // If init fails, we shouldn't force the host application to hold a loaded reference to the cloud DLL.
+        // Instead we will unload to make sure SDK is in a clean state in case the application tried to call
+        // the Initialize API again.
+        gfnFreeCloudLibrary(g_pCloudLibrary);
+        g_pCloudLibrary = NULL;
+        g_cloudLibraryStatus = gfnAPINotInit;
+    }
+    return g_cloudLibraryStatus;
+}
+
+typedef struct _gfnUserContextCallbackWrapper
+{
+    void* fnCallback;
+    void* pOrigUserContext;
+} _gfnUserContextCallbackWrapper;
+
+enum IsCloud{IsCloud_Unknown,IsCloud_Yes,IsCloud_No};
+static enum IsCloud g_isCloud = IsCloud_Unknown;
+
+#define CHECK_NULL_PARAM(param)         \
+    if (!param)                         \
+    {                                   \
+        return gfnInvalidParameter;     \
+    }
+#define CHECK_CLOUD_ENVIRONMENT_IMPL(bUseCache)                                             \
+    if(g_isCloud == IsCloud_Unknown || !bUseCache)                                          \
+    {                                                                                       \
+        if (!g_pCloudLibrary || !g_pCloudLibrary->IsRunningInCloud)                         \
+        {                                                                                   \
+            GFN_SDK_LOG("Cannot call cloud function: Wrong environment");                   \
+            return gfnCallWrongEnvironment;                                                 \
+        }                                                                                   \
+        g_isCloud = ((bool)g_pCloudLibrary->IsRunningInCloud()) ? IsCloud_Yes : IsCloud_No; \
+    }                                                                                       \
+    if (g_isCloud == IsCloud_No)                                                            \
+    {                                                                                       \
+        GFN_SDK_LOG("Cannot call cloud function: Wrong environment");                       \
+        return gfnCallWrongEnvironment;                                                     \
+    }
+#define CHECK_CLOUD_ENVIRONMENT() CHECK_CLOUD_ENVIRONMENT_IMPL(true)
+#define CHECK_CLOUD_API_AVAILABLE(Fn)                                       \
+    if (g_pCloudLibrary->Fn == NULL)                                        \
+    {                                                                       \
+        GFN_SDK_LOG("Cannot call cloud function %s: API not found", #Fn);   \
+        return gfnAPINotFound;                                              \
+    }
+#define DELEGATE_TO_CLOUD_LIBRARY(Fn, ...)                              \
+    CHECK_CLOUD_API_AVAILABLE(Fn);                                      \
+    return gfnTranslateCloudStatus(g_pCloudLibrary->Fn(__VA_ARGS__));
+
+GfnRuntimeError GfnInitializeSdk(void)
+{
+    GfnRuntimeError initSuccess = gfnSuccess;
+
+    if (!g_LoggingInitialized)
+    {
+        GFN_SDK_INIT_LOGGING();
+        g_LoggingInitialized = true;
+    }
+
+    initSuccess = gfnInitializeCloudSdk();
+    if (GFNSDK_FAILED(initSuccess))
+    {
+        if(initSuccess == gfnCloudLibraryNotFound)
+        GFN_SDK_LOG("Cloud library init failed: %d", initSuccess);
+        GfnShutdownSdk();
+    }
+
+    return initSuccess;
+}
+
+GfnRuntimeError GfnShutdownSdk(void)
+{
+    gfnShutDownCloudSdk();
+
+    GFN_SDK_DEINIT_LOGGING();
+    return gfnSuccess;
+}
+
+GfnRuntimeError GfnIsRunningInCloud(bool* runningInCloud)
+{
+    CHECK_NULL_PARAM(runningInCloud);
+    *runningInCloud = false;
+
+    if (g_pCloudLibrary == NULL)
+    {
+        GFN_SDK_LOG("No cloud library present, call succeeds");
+        return gfnSuccess;
+    }
+
+    if (g_pCloudLibrary->IsRunningInCloud == NULL)
+    {
+        GFN_SDK_LOG("API Not Found");
+        return gfnAPINotFound;
+    }
+
+    *runningInCloud = (bool)g_pCloudLibrary->IsRunningInCloud();
+
+    GFN_SDK_LOG("Success: %d", *runningInCloud);
+    return gfnSuccess;
+}
+
+GfnRuntimeError GfnCloudCheck(const GfnCloudCheckChallenge* challenge, GfnCloudCheckResponse* response, bool* isCloudEnvironment)
+{
+    GfnRuntimeError status = gfnSuccess;
+    bool localIsCloudEnvironment = false;
+    bool* isCloudEnvironmentOutput = isCloudEnvironment != NULL ? isCloudEnvironment : &localIsCloudEnvironment;
+
+    *isCloudEnvironmentOutput = false;
+
+#ifdef _WIN32
+    if (wcslen(g_cloudLibraryPath) == 0)
+#elif __linux__
+    if (strlen(g_cloudLibraryPath) == 0)
+#endif
+    {
+        GFN_SDK_LOG("Cloud library path not defined, which denotes an API call without Initialize succeeding, treating as not in cloud");
+        return gfnSuccess;
+    }
+
+    if (g_pCloudLibrary == NULL)
+    {
+        GFN_SDK_LOG("No cloud library present, call succeeds");
+        return gfnSuccess;
+    }
+
+    if (g_pCloudLibrary->CloudCheck == NULL)
+    {
+        GFN_SDK_LOG("API Not Found");
+        return gfnAPINotFound;
+    }
+
+    status = gfnTranslateCloudStatus(g_pCloudLibrary->CloudCheck(challenge, response, isCloudEnvironmentOutput));
+    GFN_SDK_LOG("status=%d isCloudEnvironment=%d", status, *isCloudEnvironmentOutput);
+
+    return status;
+}
+
+GfnRuntimeError GfnGetCloudType(
+    const GfnCloudType requestedCloudType,
+    const GfnCloudCheckChallenge* challenge,
+    GfnCloudCheckResponse* response,
+    GfnCloudType* detectedCloudType)
+{
+    GfnRuntimeError status = gfnSuccess;
+    GfnCloudType localDetectedCloudType = CC_CLOUD_TYPE_NULL;
+    GfnCloudType* detectedCloudTypeOutput = detectedCloudType != NULL ? detectedCloudType : &localDetectedCloudType;
+
+    *detectedCloudTypeOutput = CC_CLOUD_TYPE_NULL;
+
+#ifdef _WIN32
+    if (wcslen(g_cloudLibraryPath) == 0)
+#elif __linux__
+    if (strlen(g_cloudLibraryPath) == 0)
+#endif
+    {
+        GFN_SDK_LOG("Cloud library path not defined, which denotes an API call without Initialize succeeding, treating as not in cloud");
+        return gfnSuccess;
+    }
+
+    if (g_pCloudLibrary == NULL)
+    {
+        GFN_SDK_LOG("No cloud library present, call succeeds");
+        return gfnSuccess;
+    }
+
+    if (g_pCloudLibrary->GetCloudType == NULL)
+    {
+        GFN_SDK_LOG("API Not Found");
+        return gfnAPINotFound;
+    }
+
+    status = gfnTranslateCloudStatus(g_pCloudLibrary->GetCloudType(requestedCloudType, challenge, response, detectedCloudTypeOutput));
+    GFN_SDK_LOG("status=%d detectedCloudType=%d", status, *detectedCloudTypeOutput);
+
+    return status;
+}
+
+GfnRuntimeError GfnGetTrustedCloud(
+    const GfnCloudCheckChallenge* challenge,
+    GfnCloudCheckResponse* response)
+{
+    GfnCloudType detectedCloudType = CC_CLOUD_TYPE_NULL;
+    GfnRuntimeError result = GfnGetCloudType(CC_CLOUD_TYPE_TRUSTED, challenge, response, &detectedCloudType);
+    if (GFNSDK_SUCCEEDED(result) && detectedCloudType == CC_CLOUD_TYPE_TRUSTED)
+    {
+        return result;
+    }
+    else
+    {
+        return gfnCallWrongEnvironment;
+    }
+}
+
+GfnRuntimeError GfnGetOpenCloud(
+    const GfnCloudCheckChallenge* challenge,
+    GfnCloudCheckResponse* response)
+{
+    GfnCloudType detectedCloudType = CC_CLOUD_TYPE_NULL;
+    GfnRuntimeError result = GfnGetCloudType(CC_CLOUD_TYPE_OPEN, challenge, response, &detectedCloudType);
+    if (GFNSDK_SUCCEEDED(result) && detectedCloudType == CC_CLOUD_TYPE_OPEN)
+    {
+        return result;
+    }
+    else
+    {
+        return gfnCallWrongEnvironment;
+    }
+}
+
+#define TESTME(lib, fn) lib->fn()
+
+GfnRuntimeError GfnFree(const char** data)
+{
+    CHECK_NULL_PARAM(data);
+    CHECK_CLOUD_ENVIRONMENT();
+    DELEGATE_TO_CLOUD_LIBRARY(Free, data);
+}
+
+GfnRuntimeError GfnGetClientIpV4(const char ** clientIp)
+{
+    CHECK_NULL_PARAM(clientIp);
+    CHECK_CLOUD_ENVIRONMENT();
+    DELEGATE_TO_CLOUD_LIBRARY(GetClientIp, clientIp);
+}
+
+GfnRuntimeError GfnGetClientLanguageCode(const char** languageCode)
+{
+    CHECK_NULL_PARAM(languageCode);
+    CHECK_CLOUD_ENVIRONMENT();
+    DELEGATE_TO_CLOUD_LIBRARY(GetClientLanguageCode, languageCode);
+}
+
+GfnRuntimeError GfnGetClientCountryCode(char* countryCode, unsigned int length)
+{
+    CHECK_NULL_PARAM(countryCode);
+    CHECK_CLOUD_ENVIRONMENT();
+    DELEGATE_TO_CLOUD_LIBRARY(GetClientCountryCode, countryCode, length);
+}
+
+GfnRuntimeError GfnGetPartnerSecureData(const char** partnerSecureData)
+{
+    CHECK_NULL_PARAM(partnerSecureData);
+    CHECK_CLOUD_ENVIRONMENT();
+    DELEGATE_TO_CLOUD_LIBRARY(GetPartnerSecureData, partnerSecureData);
+}
+
+GfnRuntimeError GfnIsTitleAvailable(const char* platformAppId, bool* isAvailable)
+{
+    CHECK_NULL_PARAM(isAvailable);
+    *isAvailable = false;
+
+    CHECK_NULL_PARAM(platformAppId);
+    CHECK_CLOUD_ENVIRONMENT();
+    CHECK_CLOUD_API_AVAILABLE(IsTitleAvailable);
+    *isAvailable = (bool)g_pCloudLibrary->IsTitleAvailable(platformAppId);
+
+    return gfnSuccess;
+}
+
+GfnRuntimeError GfnGetTitlesAvailable(const char** platformAppIds)
+{
+    CHECK_NULL_PARAM(platformAppIds);
+    CHECK_CLOUD_ENVIRONMENT();
+    DELEGATE_TO_CLOUD_LIBRARY(GetTitlesAvailable, platformAppIds);
+}
+
+GfnRuntimeError GfnGetClientInfo(GfnClientInfo* clientInfo)
+{
+    GFN_SDK_LOG("Calling GfnGetClientInfo");
+    CHECK_NULL_PARAM(clientInfo);
+    CHECK_CLOUD_ENVIRONMENT();
+    DELEGATE_TO_CLOUD_LIBRARY(GetClientInfo, clientInfo);
+}
+
+static void GFN_CALLBACK _gfnClientInfoCallbackWrapper(int status, void* updateData, void* pData)
+{
+    _gfnUserContextCallbackWrapper* pWrappedContext = NULL;
+    ClientInfoCallbackSig cb = NULL;
+
+    (void)status;
+    GFN_SDK_LOG("ClientInfo update received");
+
+    pWrappedContext = (_gfnUserContextCallbackWrapper*)(pData);
+    if (pWrappedContext == NULL || pWrappedContext->fnCallback == NULL)
+    {
+        GFN_SDK_LOG("Wrapped context was null or had no callback. Ignoring");
+        return;
+    }
+    cb = (ClientInfoCallbackSig)(pWrappedContext->fnCallback);
+    if (cb == NULL)
+    {
+        GFN_SDK_LOG("Callback was NULL, ignoring");
+        return;
+    }
+    cb((GfnClientInfoUpdateData *)updateData, pWrappedContext->pOrigUserContext);
+}
+
+GfnRuntimeError GfnRegisterClientInfoCallback(ClientInfoCallbackSig clientInfoCallback, void* pUserContext)
+{
+    _gfnUserContextCallbackWrapper* pWrappedContext = NULL;
+
+    CHECK_NULL_PARAM(clientInfoCallback);
+    CHECK_CLOUD_ENVIRONMENT();
+    GFN_SDK_LOG("Registering for ClientInfo updates");
+    pWrappedContext = (_gfnUserContextCallbackWrapper*)malloc(sizeof(_gfnUserContextCallbackWrapper));
+    if (!!pWrappedContext)
+    {
+        pWrappedContext->fnCallback = (void*)clientInfoCallback;
+        pWrappedContext->pOrigUserContext = pUserContext;
+    }
+    else
+    {
+        return gfnInitFailure;
+    }
+
+    // Suppress CppCheck warning about memory leak. The cloud DLL takes ownership of the memory and will free on call to gfnShutdownSdk
+    // cppcheck-suppress memleak
+    DELEGATE_TO_CLOUD_LIBRARY(RegisterClientInfoCallback, &_gfnClientInfoCallbackWrapper, (void*)(pWrappedContext));
+}
+
+GfnRuntimeError GfnGetSessionInfo(GfnSessionInfo* sessionInfo)
+{
+    GFN_SDK_LOG("Calling GfnGetSessionInfo");
+    CHECK_NULL_PARAM(sessionInfo);
+    CHECK_CLOUD_ENVIRONMENT();
+    DELEGATE_TO_CLOUD_LIBRARY(GetSessionInfo, sessionInfo);
+}
+
+
+static void GFN_CALLBACK _gfnNetworkStatusCallbackWrapper(int status, void* updateData, void* pData)
+{
+    _gfnUserContextCallbackWrapper* pWrappedContext = NULL;
+    NetworkStatusCallbackSig cb = NULL;
+
+    (void)status;
+    GFN_SDK_LOG("Network performance update received");
+
+    pWrappedContext = (_gfnUserContextCallbackWrapper*)(pData);
+    if (pWrappedContext == NULL || pWrappedContext->fnCallback == NULL)
+    {
+        GFN_SDK_LOG("Wrapped context was null or had no callback. Ignoring");
+        return;
+    }
+    cb = (NetworkStatusCallbackSig)(pWrappedContext->fnCallback);
+    if (cb == NULL)
+    {
+        GFN_SDK_LOG("Callback was NULL, ignoring");
+        return;
+    }
+    cb((GfnNetworkStatusUpdateData *)updateData, pWrappedContext->pOrigUserContext);
+}
+
+GfnRuntimeError GfnRegisterNetworkStatusCallback(NetworkStatusCallbackSig networkStatusCallback, unsigned int updateRateMs, void* pUserContext)
+{
+    _gfnUserContextCallbackWrapper* pWrappedContext = NULL;
+
+    CHECK_NULL_PARAM(networkStatusCallback);
+    CHECK_CLOUD_ENVIRONMENT();
+    GFN_SDK_LOG("Registering for NetworkStatus updates");
+    pWrappedContext = (_gfnUserContextCallbackWrapper*)malloc(sizeof(_gfnUserContextCallbackWrapper));
+    if (!!pWrappedContext)
+    {
+        pWrappedContext->fnCallback = (void*)networkStatusCallback;
+        pWrappedContext->pOrigUserContext = pUserContext;
+    }
+    else
+    {
+        return gfnInitFailure;
+    }
+
+    // Suppress CppCheck warning about memory leak. The cloud DLL takes ownership of the memory and will free on call to gfnShutdownSdk
+    // cppcheck-suppress memleak
+    DELEGATE_TO_CLOUD_LIBRARY(RegisterNetworkStatusCallback, &_gfnNetworkStatusCallbackWrapper, updateRateMs, (void*)(pWrappedContext));
+}
+
+GfnRuntimeError GfnAppReady(bool success, const char* status)
+{
+    CHECK_CLOUD_ENVIRONMENT();
+    DELEGATE_TO_CLOUD_LIBRARY(AppReady, success, status);
+}
+
+GfnRuntimeError GfnSetActionZone(GfnActionType type, unsigned int id, GfnRect* zone)
+{
+    CHECK_CLOUD_ENVIRONMENT();
+    if (type == gfnEditBox)
+    {
+        if (zone != NULL)
+        {
+            DELEGATE_TO_CLOUD_LIBRARY(SetEditBoxRegion, id, zone, 0 /* no flags */);
+        }
+        else
+        {
+            DELEGATE_TO_CLOUD_LIBRARY(ClearEditBoxRegion, id);
+        }
+    }
+    return gfnInvalidParameter;
+}
+
+GfnRuntimeError GfnSetEditBoxRegion(unsigned int id, GfnRect* region, unsigned int flags)
+{
+    CHECK_CLOUD_ENVIRONMENT();
+    DELEGATE_TO_CLOUD_LIBRARY(SetEditBoxRegion, id, region, flags);
+}
+
+GfnRuntimeError GfnClearEditBoxRegion(unsigned int id)
+{
+    CHECK_CLOUD_ENVIRONMENT();
+    DELEGATE_TO_CLOUD_LIBRARY(ClearEditBoxRegion, id);
+}
+
+GfnRuntimeError GfnSendMessage(const char* pchMessage, unsigned int length)
+{
+    CHECK_CLOUD_ENVIRONMENT();
+    DELEGATE_TO_CLOUD_LIBRARY(SendMessage, pchMessage, length);
+}
+
+GfnRuntimeError GfnOpenURLOnClient(const char* pchUrl) {
+    CHECK_CLOUD_ENVIRONMENT();
+    DELEGATE_TO_CLOUD_LIBRARY(OpenURLOnClient, pchUrl);
+}
+
+
+
+GfnRuntimeError GfnTerminateSession(const char* pchPartnerTerminationReason)
+{
+    CHECK_CLOUD_ENVIRONMENT();
+    DELEGATE_TO_CLOUD_LIBRARY(TerminateSession, pchPartnerTerminationReason);
+}
+
+static void GFN_CALLBACK _gfnExitCallbackWrapper(int status, void* pUnused, void* pContext)
+{
+    _gfnUserContextCallbackWrapper* pWrappedContext = NULL;
+    ExitCallbackSig cb = NULL;
+
+    (void)status;
+    (void)pUnused;
+    pWrappedContext = (_gfnUserContextCallbackWrapper*)(pContext);
+    if (pWrappedContext == NULL || pWrappedContext->fnCallback == NULL)
+    {
+        return;
+    }
+    cb = (ExitCallbackSig)(pWrappedContext->fnCallback);
+    cb(pWrappedContext->pOrigUserContext);
+}
+
+GfnRuntimeError GfnRegisterExitCallback(ExitCallbackSig exitCallback, void* pUserContext)
+{
+    _gfnUserContextCallbackWrapper* pWrappedContext = NULL;
+
+    CHECK_NULL_PARAM(exitCallback);
+    CHECK_CLOUD_ENVIRONMENT();
+    
+    GFN_SDK_LOG("Registering for Exit Callback updates");
+
+    pWrappedContext = (_gfnUserContextCallbackWrapper*)malloc(sizeof(_gfnUserContextCallbackWrapper));
+    if (!!pWrappedContext)
+    {
+        pWrappedContext->fnCallback = (void*)exitCallback;
+        pWrappedContext->pOrigUserContext = pUserContext;
+    }
+    else
+    {
+        return gfnInitFailure;
+    }
+
+    // Suppress CppCheck warning about memory leak. The cloud DLL takes ownership of the memory and will free on call to gfnShutdownSdk
+    // cppcheck-suppress memleak
+    DELEGATE_TO_CLOUD_LIBRARY(RegisterExitCallback, &_gfnExitCallbackWrapper, pWrappedContext);
+}
+
+static void GFN_CALLBACK _gfnPauseCallbackWrapper(int status, void* pUnused, void* pContext)
+{
+    _gfnUserContextCallbackWrapper* pWrappedContext = NULL;
+    PauseCallbackSig cb = NULL;
+
+    (void)status;
+    (void)pUnused;
+    pWrappedContext = (_gfnUserContextCallbackWrapper*)(pContext);
+    if (pWrappedContext == NULL || pWrappedContext->fnCallback == NULL)
+    {
+        return;
+    }
+    cb = (PauseCallbackSig)(pWrappedContext->fnCallback);
+    cb(pWrappedContext->pOrigUserContext);
+}
+
+GfnRuntimeError GfnRegisterPauseCallback(PauseCallbackSig pauseCallback, void* pUserContext)
+{
+    _gfnUserContextCallbackWrapper* pWrappedContext = NULL;
+    
+    CHECK_NULL_PARAM(pauseCallback);
+    CHECK_CLOUD_ENVIRONMENT();
+    
+    GFN_SDK_LOG("Registering for Pause Callback updates");
+
+    pWrappedContext = (_gfnUserContextCallbackWrapper*)malloc(sizeof(_gfnUserContextCallbackWrapper));
+    if (!!pWrappedContext)
+    {
+        pWrappedContext->fnCallback = (void*)pauseCallback;
+        pWrappedContext->pOrigUserContext = pUserContext;
+    }
+    else
+    {
+        return gfnInitFailure;
+    }
+
+    // Suppress CppCheck warning about memory leak. The cloud DLL takes ownership of the memory and will free on call to gfnShutdownSdk
+    // cppcheck-suppress memleak
+    DELEGATE_TO_CLOUD_LIBRARY(RegisterPauseCallback, &_gfnPauseCallbackWrapper, pWrappedContext);
+}
+
+static void GFN_CALLBACK _gfnSaveCallbackWrapper(int status, void* pUnused, void* pContext)
+{
+    _gfnUserContextCallbackWrapper* pWrappedContext = NULL;
+    SaveCallbackSig cb = NULL;
+
+    (void)status;
+    (void)pUnused;
+    pWrappedContext = (_gfnUserContextCallbackWrapper*)(pContext);
+    if (pWrappedContext == NULL || pWrappedContext->fnCallback == NULL)
+    {
+        return;
+    }
+    cb = (SaveCallbackSig)(pWrappedContext->fnCallback);
+    cb(pWrappedContext->pOrigUserContext);
+}
+
+GfnRuntimeError GfnRegisterSaveCallback(SaveCallbackSig saveCallback, void* pUserContext)
+{
+    _gfnUserContextCallbackWrapper* pWrappedContext = NULL;
+
+    CHECK_NULL_PARAM(saveCallback);
+    CHECK_CLOUD_ENVIRONMENT();
+
+    GFN_SDK_LOG("Registering for Save Callback updates");
+
+    pWrappedContext = (_gfnUserContextCallbackWrapper*)malloc(sizeof(_gfnUserContextCallbackWrapper));
+    if (!!pWrappedContext)
+    {
+        pWrappedContext->fnCallback = (void*)saveCallback;
+        pWrappedContext->pOrigUserContext = pUserContext;
+    }
+    else
+    {
+        return gfnInitFailure;
+    }
+
+    // Suppress CppCheck warning about memory leak. The cloud DLL takes ownership of the memory and will free on call to gfnShutdownSdk
+    // cppcheck-suppress memleak
+    DELEGATE_TO_CLOUD_LIBRARY(RegisterSaveCallback, &_gfnSaveCallbackWrapper, pWrappedContext);
+}
+
+static void GFN_CALLBACK _gfnSessionInitCallbackWrapper(int status, void* pCString, void* pContext)
+{
+    _gfnUserContextCallbackWrapper* pWrappedContext = NULL;
+    SessionInitCallbackSig cb = NULL;
+
+    (void)status;
+    pWrappedContext = (_gfnUserContextCallbackWrapper*)(pContext);
+    if (pWrappedContext == NULL || pWrappedContext->fnCallback == NULL)
+    {
+        return;
+    }
+    cb = (SessionInitCallbackSig)(pWrappedContext->fnCallback);
+    cb((const char *)pCString, pWrappedContext->pOrigUserContext);
+}
+
+GfnRuntimeError GfnRegisterSessionInitCallback(SessionInitCallbackSig sessionInitCallback, void* pUserContext)
+{
+    _gfnUserContextCallbackWrapper* pWrappedContext = NULL;
+
+    CHECK_NULL_PARAM(sessionInitCallback);
+    CHECK_CLOUD_ENVIRONMENT();
+
+    GFN_SDK_LOG("Registering for SessionInit Callback updates");
+
+	pWrappedContext = (_gfnUserContextCallbackWrapper*)malloc(sizeof(_gfnUserContextCallbackWrapper));
+    if (!!pWrappedContext)
+    {
+        pWrappedContext->fnCallback = (void*)sessionInitCallback;
+        pWrappedContext->pOrigUserContext = pUserContext;
+    }
+    else
+    {
+        return gfnInitFailure;
+    }
+
+    // Suppress CppCheck warning about memory leak. The cloud DLL takes ownership of the memory and will free on call to gfnShutdownSdk
+    // cppcheck-suppress memleak
+	DELEGATE_TO_CLOUD_LIBRARY(RegisterSessionInitCallback, &_gfnSessionInitCallbackWrapper, pWrappedContext)
+}
+
+static void GFN_CALLBACK _gfnMessageCallbackWrapper(int status, void* pMessage, void* pContext)
+{
+    _gfnUserContextCallbackWrapper* pWrappedContext = NULL;
+    MessageCallbackSig cb = NULL;
+
+    (void)status;
+    pWrappedContext = (_gfnUserContextCallbackWrapper*)(pContext);
+    if (pWrappedContext == NULL || pWrappedContext->fnCallback == NULL)
+    {
+        return;
+    }
+    cb = (MessageCallbackSig)(pWrappedContext->fnCallback);
+    cb((GfnString*)pMessage, pWrappedContext->pOrigUserContext);
+}
+
+GfnRuntimeError GfnRegisterMessageCallback(MessageCallbackSig messageCallback, void* pUserContext)
+{
+    _gfnUserContextCallbackWrapper* pWrappedContext = NULL;
+
+    CHECK_NULL_PARAM(messageCallback);
+    CHECK_CLOUD_ENVIRONMENT();
+
+    pWrappedContext = (_gfnUserContextCallbackWrapper*)malloc(sizeof(_gfnUserContextCallbackWrapper));
+    if (!!pWrappedContext)
+    {
+        pWrappedContext->fnCallback = (void*)messageCallback;
+        pWrappedContext->pOrigUserContext = pUserContext;
+    }
+    else
+    {
+        return gfnInitFailure;
+    }
+
+    // Suppress CppCheck warning about memory leak. The cloud DLL takes ownership of the memory and will free on call to gfnShutdownSdk
+    // cppcheck-suppress memleak
+    DELEGATE_TO_CLOUD_LIBRARY(RegisterMessageCallback, &_gfnMessageCallbackWrapper, pWrappedContext);
+}
+
+void gfnInitLogging(void)
+{
+#ifdef _WIN32
+    int createDirResult = ERROR_SUCCESS;
+
+    wchar_t localAppDataPath[1024] = { L"" };
+    wchar_t logFileName[64] = { L"" };
+    if (SHGetSpecialFolderPathW(NULL, localAppDataPath, CSIDL_COMMON_APPDATA, false) == FALSE)
+    {
+        GFN_SDK_LOG("Could not get path to LOCALAPPDATA: %d", GetLastError());
+        return;
+    }
+    wcscat_s(localAppDataPath, 1024, L"\\NVIDIA Corporation\\GfnRuntimeSdk");
+    createDirResult = SHCreateDirectoryExW(NULL, localAppDataPath, NULL);
+    if (createDirResult != ERROR_SUCCESS && createDirResult != ERROR_FILE_EXISTS && createDirResult != ERROR_ALREADY_EXISTS)
+    {
+        GFN_SDK_LOG("Could not create log directory %ls: %d", localAppDataPath, createDirResult);
+        return;
+    }
+    // One log per process.
+    swprintf_s(logFileName, 64, L"\\GfnRuntimeSdkWrapper_%lu.log", GetCurrentProcessId());
+    wcscat_s(localAppDataPath, 1024, logFileName);
+
+    // Deny other writers but permit readers.
+    s_logfile = _wfsopen(localAppDataPath, L"w+", _SH_DENYWR);
+    if (s_logfile == NULL)
+    {
+        GFN_SDK_LOG("Could not open log file %ls: %d", localAppDataPath, errno);
+    }
+#elif __linux__
+    char logPath[PATH_MAX];
+    int pathLength;
+
+    (void)mkdir(GFN_LOG_DIRECTORY, 0755);
+
+    // One log per process
+    pathLength = snprintf(logPath, sizeof(logPath), GFN_LOG_DIRECTORY "/GfnRuntimeSdkWrapper_%u.log", (unsigned)getpid());
+    if (pathLength < 0 || (size_t)pathLength >= sizeof(logPath))
+    {
+        GFN_SDK_LOG("Could not build log file path: %d", pathLength);
+        return;
+    }
+    s_logfile = fopen(logPath, "w+");
+    if (s_logfile == NULL)
+    {
+        GFN_SDK_LOG("Could not open log file %s: %d", logPath, errno);
+    }
+#endif
+}
+
+void gfnDeinitLogging(void)
+{
+    if (s_logfile)
+    {
+        fclose(s_logfile);
+        s_logfile = NULL;
+    }
+}
+
+void gfnLog(char const* func, int line, char const* format, ...)
+{
+    time_t t;
+    size_t n = 0;
+    va_list args;
+    va_start(args, format);
+
+#ifdef _WIN32
+    (void)t;
+    // Format date and time
+    GetLocalTime(&s_logData.timeBuffer);
+    n = sprintf_s(s_logData.buffer, 24, "%04d-%02d-%02dT%02d:%02d:%02d.%03d", s_logData.timeBuffer.wYear, s_logData.timeBuffer.wMonth, s_logData.timeBuffer.wDay,
+        s_logData.timeBuffer.wHour, s_logData.timeBuffer.wMinute, s_logData.timeBuffer.wSecond, s_logData.timeBuffer.wMilliseconds);
+
+    // Format function, line number
+    n += _snprintf_s(s_logData.buffer + n, kGfnLogBufLen - n, kGfnLogBufLen - n, " %24.24s:%-5d", func, line);
+
+    // Format the actual message/format
+    n += vsnprintf(s_logData.buffer + n, kGfnLogBufLen - n - 2, format, args); // -1 leave room for linebreak and terminator
+    if (kGfnLogBufLen - 2 < n)  // returns amount it WOULD have written if buffer were big enough
+    {
+        n = kGfnLogBufLen - 2;
+    }
+    _snprintf_s(s_logData.buffer + n, kGfnLogBufLen - n, kGfnLogBufLen - n, "\n"); // Add linebreak at end
+#elif __linux__
+    // Format date and time
+    t = time(NULL);
+    localtime_r(&t, &s_logData.timeBuffer);
+
+    n = snprintf(s_logData.buffer, 24, "%04d-%02d-%02dT%02d:%02d:%02d.%03d",
+                    s_logData.timeBuffer.tm_year + 1900,
+                    s_logData.timeBuffer.tm_mon + 1,
+                    s_logData.timeBuffer.tm_mday,
+                    s_logData.timeBuffer.tm_hour,
+                    s_logData.timeBuffer.tm_min,
+                    s_logData.timeBuffer.tm_sec,
+                    0);
+
+    // Format function, line number
+    n += snprintf(s_logData.buffer + n, kGfnLogBufLen - n, " %24.24s:%-5d", func, line);
+
+    // Format the actual message/format
+    n += vsnprintf(s_logData.buffer + n, kGfnLogBufLen - n - 2, format, args);
+    if (kGfnLogBufLen - 2 < n)  // returns amount it WOULD have written if buffer were big enough
+    {
+        n = kGfnLogBufLen - 2;
+    }
+
+    // Add linebreak at end
+    snprintf(s_logData.buffer + n, kGfnLogBufLen - n, "\n");
+#endif
+
+    if (s_logfile)
+    {
+        fputs(s_logData.buffer, s_logfile);
+        fflush(s_logfile);
+    }
+    else
+    {
+        fputs(s_logData.buffer, stderr);
+        fflush(stderr);
+    }
+    va_end(args);
+}

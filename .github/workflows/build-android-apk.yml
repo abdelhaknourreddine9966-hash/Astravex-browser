@@ -1,0 +1,96 @@
+name: Build Astravex Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      home_url:
+        description: 'Astravex start URL (leave default for published app)'
+        required: false
+        default: 'https://ais-pre-2c3yklnlk2clpq6pv6coge-563306540191.europe-west1.run.app/?standalone=1'
+  push:
+    branches: [main, master]
+    paths:
+      - 'android-app/**'
+      - '.github/workflows/build-android-apk.yml'
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android-app
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK Platform & Build-Tools
+        id: sdk
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platform-tools" >/dev/null 2>&1 || true
+          CHOSEN=""
+          for API in 35 34 36; do
+            if sdkmanager "platforms;android-${API}" "build-tools;${API}.0.0" >/dev/null 2>&1; then
+              if [ -f "${ANDROID_HOME}/platforms/android-${API}/android.jar" ]; then
+                CHOSEN="${API}"
+                break
+              fi
+            fi
+          done
+          if [ -z "$CHOSEN" ]; then
+            echo "Failed to install Android SDK platform."
+            exit 1
+          fi
+          echo "api=${CHOSEN}" >> "$GITHUB_OUTPUT"
+          echo "Using Android API ${CHOSEN}"
+
+      - name: Set up Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Apply custom start URL (if provided)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.home_url != '' }}
+        env:
+          CUSTOM_HOME_URL: ${{ inputs.home_url }}
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re
+          url = os.environ["CUSTOM_HOME_URL"].strip().replace('"', '')
+          p = pathlib.Path("app/build.gradle.kts")
+          text = p.read_text(encoding="utf-8")
+          updated, count = re.subn(
+              r'buildConfigField\(\s*"String"\s*,\s*"HOME_URL"\s*,\s*".*?"\s*\)',
+              f'buildConfigField("String", "HOME_URL", "\\"{url}\\"")',
+              text,
+              flags=re.DOTALL,
+          )
+          if count == 0:
+              raise SystemExit("HOME_URL buildConfigField not found in app/build.gradle.kts")
+          p.write_text(updated, encoding="utf-8")
+          PY
+
+      - name: Compile Universal Signed APK (minSdk 21, V1+V2)
+        run: |
+          gradle assembleDebug --no-daemon \
+            -PastravexCompileSdk=${{ steps.sdk.outputs.api }} \
+            -PastravexTargetSdk=${{ steps.sdk.outputs.api }}
+          cp app/build/outputs/apk/debug/app-debug.apk AstravexBrowser.apk
+          ls -lh AstravexBrowser.apk
+
+      - name: Upload AstravexBrowser.apk artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AstravexBrowser-APK
+          path: android-app/AstravexBrowser.apk
+          retention-days: 30
